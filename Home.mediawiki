@@ -1,0 +1,163 @@
+== CloudStack Setup on CentOS 7 ==
+
+=== allow nested in intel KVM ===
+/etc/modprobe.d/kvm-intel.conf 
+<pre>
+options kvm-intel nested=1
+</pre>
+
+=== Disable SELinux (or set permissive and seek for profiles) ===
+Set in /etc/selinux/config
+<pre>
+SELINUX=disabled
+</pre>
+and run: setenforce 0
+
+=== Disable iptables (for internal testing only, otherwise read how to setup the ports) ===
+<pre>
+systemctl disable firewalld
+systemctl stop firewalld
+</pre>
+
+=== Setup NTP ===
+<pre>
+yum -y install ntp
+vi /etc/ntp.conf and adjust server to only 10.1.1.254(freenas) without iburst
+chkconfig ntpd on
+service ntpd start
+</pre>
+
+=== Add CloudStack Repo ===
+vi /etc/yum.repos.d/cloudstack.repo
+<pre>
+[cloudstack]
+name=cloudstack
+baseurl=http://cloudstack.apt-get.eu/centos/7/4.8/
+enabled=1
+gpgcheck=0
+</pre>
+
+=== Setup NFS ===
+On FreeNAS create primary and secondary datasets and give RW to andy, enable them RW as NFS-Shares and start NFS service.
+
+On Clients: yum -y install nfs-utils
+
+Add to /etc/fstab
+<pre>
+10.1.1.254:/mnt/storage/nfsprimary /cs_primary nfs defaults 0 0
+10.1.1.254:/mnt/storage/nfssecondary /cs_secondary nfs defaults 0 0
+</pre>
+
+Enable NFS:
+<pre>
+service rpcbind start
+service nfs start
+chkconfig rpcbind on
+chkconfig nfs on
+mount -a
+</pre>
+Check if shares are writable.
+
+=== Install Database for Manager or Replication ===
+yum -y install mariadb-server
+
+Check Settings in /etc/my.cnf:
+<pre>
+innodb_rollback_on_timeout=1
+innodb_lock_wait_timeout=600
+max_connections=350
+log-bin=mysql-bin
+binlog-format = 'ROW'
+</pre>
+
+Start DB:
+<pre>
+service mariadb start
+chkconfig mariadb on
+</pre>
+
+=== Setting up OVS Bridges ===
+Compile, Package and Install latest 2.5.0 LTS see here: kobaan/OpenVSwitch/wiki
+
+vi setup-ovs-bridges.sh 
+<pre>
+rm -f /etc/sysconfig/network-scripts/ifcfg-enp2s0
+echo "DEVICE=enp2s0" > /etc/sysconfig/network-scripts/ifcfg-enp2s0
+echo "BOOTPROTO=none" >> /etc/sysconfig/network-scripts/ifcfg-enp2s0
+echo "IPV6INIT=no" >> /etc/sysconfig/network-scripts/ifcfg-enp2s0
+echo "NM_CONTROLLED=no" >> /etc/sysconfig/network-scripts/ifcfg-enp2s0
+echo "ONBOOT=yes" >> /etc/sysconfig/network-scripts/ifcfg-enp2s0
+echo "TYPE=OVSPort" >> /etc/sysconfig/network-scripts/ifcfg-enp2s0
+echo "DEVICETYPE=ovs" >> /etc/sysconfig/network-scripts/ifcfg-enp2s0
+echo "OVS_BRIDGE=cloudbr0" >> /etc/sysconfig/network-scripts/ifcfg-enp2s0
+ 
+
+rm -f /etc/sysconfig/network-scripts/ifcfg-enp3s0
+echo "DEVICE=enp3s0" > /etc/sysconfig/network-scripts/ifcfg-enp3s0
+echo "BOOTPROTO=none" >> /etc/sysconfig/network-scripts/ifcfg-enp3s0
+echo "IPV6INIT=no" >> /etc/sysconfig/network-scripts/ifcfg-enp3s0
+echo "NM_CONTROLLED=no" >> /etc/sysconfig/network-scripts/ifcfg-enp3s0
+echo "ONBOOT=yes" >> /etc/sysconfig/network-scripts/ifcfg-enp3s0
+echo "TYPE=OVSPort" >> /etc/sysconfig/network-scripts/ifcfg-enp3s0
+echo "DEVICETYPE=ovs" >> /etc/sysconfig/network-scripts/ifcfg-enp3s0
+echo "OVS_BRIDGE=cloudbr1" >> /etc/sysconfig/network-scripts/ifcfg-enp3s0
+
+ 
+rm -f /etc/sysconfig/network-scripts/ifcfg-cloudbr0
+echo "DEVICE=cloudbr0" > /etc/sysconfig/network-scripts/ifcfg-cloudbr0
+echo "ONBOOT=yes" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr0
+echo "DEVICETYPE=ovs" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr0
+echo "TYPE=OVSBridge" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr0
+echo "BOOTPROTO=static" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr0
+echo "IPADDR=10.1.1.147" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr0
+echo "GATEWAY=10.1.1.103" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr0
+echo "NETMASK=255.255.255.0" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr0
+echo "HOTPLUG=no" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr0
+ 
+rm -f /etc/sysconfig/network-scripts/ifcfg-cloudbr1
+echo "DEVICE=cloudbr1" > /etc/sysconfig/network-scripts/ifcfg-cloudbr1
+echo "ONBOOT=yes" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr1
+echo "DEVICETYPE=ovs" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr1
+echo "TYPE=OVSBridge" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr1
+echo "BOOTPROTO=none" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr1
+echo "HOTPLUG=no" >> /etc/sysconfig/network-scripts/ifcfg-cloudbr1
+
+echo 'blacklist bridge' >> /etc/modprobe.d/blacklist.conf
+</pre>
+
+Add in /etc/cloudstack/agent/agent.properties:
+<pre>
+network.bridge.type=openvswitch
+libvirt.vif.driver=com.cloud.hypervisor.kvm.resource.OvsVifDriver
+</pre>
+
+=== Install CloudStack Management ===
+<pre>
+yum -y install cloudstack-management
+cloudstack-setup-databases cloud:password@localhost --deploy-as=root -i 10.1.1.147
+cloudstack-setup-management --tomcat7
+/usr/share/cloudstack-common/scripts/storage/secondary/cloud-install-sys-tmplt -m /cs_secondary -u http://cloudstack.apt-get.eu/systemvm/4.6/systemvm64template-4.6.0-kvm.qcow2.bz2 -h kvm -F
+</pre>
+
+=== Install CloudStack Agent (ComputeNode) ===
+yum -y install cloudstack-agent
+
+=== Libvirt Settings ===
+Uncomment in /etc/libvirt/qemu.conf: vnc_listen=0.0.0.0
+
+Set explicit in /etc/libvirt/libvirtd.conf:
+<pre>
+listen_tls = 0
+listen_tcp = 1
+tcp_port = "16509" # (In allen cloudstack tutorials ist der Port falsch als 16059 angegeben)
+auth_tcp = "none"
+mdns_adv = 0
+</pre>
+
+Uncomment in /etc/sysconfig/libvirtd: LIBVIRTD_ARGS="--listen"
+
+service libvirtd restart
+
+
+=== RESULT ===
+openvswitch with GRE is completly broken in Cloudstack 4.6-4.8, further the webinterface looks nice but sometimes doesn't render the necessary drop-down menus. Cloudstack Jira Bugtracking is full of those reports and once fixed they re-appear year after year, with comments like: yes its broken, we might have to rewrite from scratch some day :-DDD wow.
